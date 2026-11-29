@@ -29,6 +29,7 @@ const RankedResultSchema = new Schema(
       required: true,
       default: 'pending',
     },
+    feedbackReason: { type: String, default: null },
   },
   { _id: false }
 );

@@ -12,6 +12,8 @@ export interface IJob extends Document {
   location: string;
   remote: boolean;
   hardRequirements: string[];
+  employmentType?: 'Full-time' | 'Part time' | 'Contract';
+  educationMinimum?: 'High school' | 'Diploma' | 'Bachelors' | 'Masters' | 'PhD';
   status: 'draft' | 'active' | 'closed';
   createdBy: Types.ObjectId;
   createdAt: Date;

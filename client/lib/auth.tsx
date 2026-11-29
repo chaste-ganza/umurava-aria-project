@@ -1,7 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, ApiError, setUnauthorizedHandler } from './api';
 import type { AuthUser } from './types';
 
 const AUTH_TOKEN_KEY = 'aria_auth_token';
@@ -48,6 +48,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.localStorage.setItem(AUTH_TOKEN_KEY, nextToken);
     setToken(nextToken);
     setUser(nextUser);
+    // A login/register can supersede the startup /auth/me check; make sure loading always ends.
+    setIsLoading(false);
   }
 
   function clearAuth() {
@@ -59,6 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.localStorage.removeItem('aria_tour_step');
     setToken(null);
     setUser(null);
+    setIsLoading(false);
   }
 
   function getBootstrappedUser(tokenToLoad: string) {
@@ -84,9 +87,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!isCurrentRequest(requestVersion)) return;
         setUser(nextUser);
       })
-      .catch(() => {
+      .catch((err) => {
         if (!isCurrentRequest(requestVersion)) return;
-        clearAuth();
+        // Only an explicit rejection of the token means the session is gone. Network errors and
+        // server outages (e.g. a cold start) keep the saved token so the next load can retry.
+        if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+          clearAuth();
+        } else {
+          bootstrappedToken = null;
+          bootstrappedUserPromise = null;
+        }
       })
       .finally(() => {
         if (isCurrentRequest(requestVersion)) {
@@ -119,6 +129,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     nextRequestVersion();
     clearAuth();
   }
+
+  // Any authenticated request rejected with 401 (expired/revoked token) signs the user out;
+  // the dashboard layout then redirects to /login.
+  const logoutRef = useRef(logout);
+  logoutRef.current = logout;
+  useEffect(() => {
+    setUnauthorizedHandler(() => logoutRef.current());
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   async function refreshUser() {
     if (!token) {

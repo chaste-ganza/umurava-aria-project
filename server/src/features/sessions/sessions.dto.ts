@@ -18,7 +18,7 @@ export const createSessionDto = z.object({
       },
     ),
   modelUsed: z
-    .enum(["gemini-2.5-flash-lite", "gemini-1.5-pro"])
+    .enum(["gemini-2.5-flash-lite"])
     .default("gemini-2.5-flash-lite"),
 });
 
@@ -27,7 +27,7 @@ export const feedbackDto = z
     candidateId: z.string().min(1, "Candidate ID is required"),
     action: z.enum(["approved", "overridden", "disqualified"]),
     adjustedScore: z.number().min(0).max(100).optional(),
-    reason: z.string().optional(),
+    reason: z.string().trim().max(1000, "Reason must be 1000 characters or fewer").optional(),
   })
   .refine(
     (data) => data.action !== "overridden" || data.adjustedScore !== undefined,

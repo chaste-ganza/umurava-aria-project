@@ -21,9 +21,13 @@ export interface Notification {
   createdAt: string;
 }
 
-// Fix: Corrected backend prefix (/api)
-const DEFAULT_API_BASE_URL = 'https://aria-backend-orgl.onrender.com/api';
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? DEFAULT_API_BASE_URL).replace(/\/$/, '');
+// Production builds fall back to the hosted API; local development falls back to the local server.
+const DEFAULT_API_BASE_URL =
+  process.env.NODE_ENV === 'production'
+    ? 'https://aria-backend-orgl.onrender.com/api'
+    : 'http://localhost:4000/api';
+
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || DEFAULT_API_BASE_URL).replace(/\/$/, '');
 
 type RequestOptions = Omit<RequestInit, 'body'> & {
   token?: string | null;
@@ -47,47 +51,102 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestOptions = {}) {
-  const headers = new Headers(options.headers);
-  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
-  let requestBody: BodyInit | undefined;
+const NETWORK_ERROR_MESSAGE = 'Unable to reach the server. Check your connection and try again.';
+const SERVER_ERROR_MESSAGE = 'Something went wrong on our side. Please try again in a moment.';
+const SESSION_EXPIRED_MESSAGE = 'Your session has expired. Please sign in again.';
 
-  if (options.body == null) {
+// Endpoints that legitimately answer 401 for reasons other than an invalid session.
+const UNAUTHORIZED_HANDLER_EXCLUDED_PATHS = ['/auth/login', '/auth/register', '/settings/password'];
+
+let unauthorizedHandler: (() => void) | null = null;
+
+/** Registered by the AuthProvider: called when an authenticated request is rejected with 401. */
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+function fallbackMessageForStatus(status: number) {
+  if (status >= 500) return SERVER_ERROR_MESSAGE;
+  if (status === 401) return SESSION_EXPIRED_MESSAGE;
+  if (status === 403) return 'You do not have permission to do that.';
+  if (status === 404) return 'The requested item could not be found.';
+  if (status === 409) return 'This conflicts with existing data. Refresh and try again.';
+  if (status === 413) return 'The upload is too large.';
+  if (status === 429) return 'Too many requests. Please wait a moment and try again.';
+  return 'The request could not be completed. Please try again.';
+}
+
+async function request<T>(path: string, options: RequestOptions = {}) {
+  const { token, body, ...init } = options;
+  const headers = new Headers(init.headers);
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  let requestBody: BodyInit | undefined;
+  let isJsonBody = false;
+
+  if (body == null) {
     requestBody = undefined;
   } else if (
     isFormData ||
-    typeof options.body === 'string' ||
-    options.body instanceof URLSearchParams ||
-    options.body instanceof Blob ||
-    options.body instanceof ArrayBuffer ||
-    ArrayBuffer.isView(options.body)
+    typeof body === 'string' ||
+    body instanceof URLSearchParams ||
+    body instanceof Blob ||
+    body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(body)
   ) {
-    requestBody = options.body as BodyInit;
+    requestBody = body as BodyInit;
   } else {
-    requestBody = JSON.stringify(options.body);
+    requestBody = JSON.stringify(body);
+    isJsonBody = true;
   }
 
-  if (!isFormData) {
+  // Only declare JSON when we actually send JSON: bodyless GET/DELETE requests then stay
+  // "simple" requests and skip an extra CORS preflight round-trip.
+  if (isJsonBody && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  if (options.token) {
-    headers.set('Authorization', `Bearer ${options.token}`);
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
-    body: requestBody,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+      body: requestBody,
+    });
+  } catch {
+    throw new ApiError(NETWORK_ERROR_MESSAGE, 0);
+  }
 
   const raw = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
 
   if (!response.ok || !raw?.success) {
-    throw new ApiError(raw?.error ?? raw?.message ?? 'Request failed', response.status);
+    const status = response.ok ? 500 : response.status;
+
+    if (
+      status === 401 &&
+      token &&
+      unauthorizedHandler &&
+      !UNAUTHORIZED_HANDLER_EXCLUDED_PATHS.some((excluded) => path.startsWith(excluded))
+    ) {
+      unauthorizedHandler();
+      throw new ApiError(SESSION_EXPIRED_MESSAGE, status);
+    }
+
+    // Never surface server-side failure details to users; 4xx messages are written for users.
+    const serverMessage = status < 500 ? raw?.error ?? raw?.message : undefined;
+    throw new ApiError(serverMessage || fallbackMessageForStatus(status), status);
   }
 
   return raw.data;
+}
+
+/** User-facing message for any error thrown while calling the API. */
+export function getErrorMessage(error: unknown, fallback: string) {
+  if (error instanceof ApiError) return error.message || fallback;
+  return fallback;
 }
 
 export const api = {
