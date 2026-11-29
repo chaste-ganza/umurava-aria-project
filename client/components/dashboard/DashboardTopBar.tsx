@@ -25,12 +25,14 @@ export function DashboardTopBar({
   const [unreadCount, setUnreadCount] = useState(0);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
-    if (token) {
-      loadNotifications();
-    }
-  }, [token]);
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -43,8 +45,10 @@ export function DashboardTopBar({
   }, []);
 
   const loadNotifications = async () => {
+    if (!token) return;
     try {
-      const data = await api.getNotifications(token!);
+      const data = await api.getNotifications(token);
+      if (!isMountedRef.current) return;
       setNotifications(data.notifications);
       setUnreadCount(data.unreadCount);
     } catch (err) {
@@ -52,9 +56,18 @@ export function DashboardTopBar({
     }
   };
 
+  useEffect(() => {
+    if (token) {
+      loadNotifications();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
   const handleMarkAsRead = async (id?: string) => {
+    if (!token) return;
     try {
-      await api.markNotificationsRead(token!, id);
+      await api.markNotificationsRead(token, id);
+      if (!isMountedRef.current) return;
       loadNotifications();
     } catch (err) {
       console.error('Failed to mark read', err);
@@ -74,7 +87,8 @@ export function DashboardTopBar({
   const getNotificationIcon = (type: string) => {
     switch (type) {
       case 'screening_completed': return <CheckCircle2 size={16} />;
-      case 'parsing_failed': return <AlertCircle size={16} />;
+      case 'parsing_failed':
+      case 'screening_failed': return <AlertCircle size={16} />;
       case 'stale_job': return <Clock size={16} />;
       default: return <FileText size={16} />;
     }

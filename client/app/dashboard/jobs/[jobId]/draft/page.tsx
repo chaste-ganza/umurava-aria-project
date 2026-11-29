@@ -1,13 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { FileText, MapPin, Pencil, ShieldAlert, Sparkles } from 'lucide-react';
 import { DashboardTopBar } from '@/components/dashboard/DashboardTopBar';
 import { PageSkeletonGate } from '@/components/skeletons/PageSkeletonGate';
 import { DraftPageSkeleton } from '@/components/skeletons/PageSkeletons';
-import { ApiError, api } from '@/lib/api';
+import { api, getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { formatExperienceLevel } from '@/lib/helpers';
 import type { Job } from '@/lib/types';
@@ -27,6 +27,8 @@ export default function JobDraftPage({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [statusTone, setStatusTone] = useState<'success' | 'error'>('success');
   const [isPageLoading, setIsPageLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const isSavingRef = useRef(false);
 
   useEffect(() => {
     if (isAuthLoading) return;
@@ -44,13 +46,18 @@ export default function JobDraftPage({
         if (!isActive) return;
         setJob(result);
         setDescription(result.description);
-        setStatusMessage(null);
+        if (result.status === 'draft') {
+          setStatusTone('success');
+          setStatusMessage('This job is a draft. Save it to publish it before screening candidates.');
+        } else {
+          setStatusMessage(null);
+        }
       })
       .catch((err) => {
         if (!isActive) return;
         setStatusTone('error');
         setJob(null);
-        setStatusMessage(err instanceof ApiError ? err.message : 'Unable to load job.');
+        setStatusMessage(getErrorMessage(err, 'Unable to load job.'));
       })
       .finally(() => {
         if (!isActive) return;
@@ -63,17 +70,40 @@ export default function JobDraftPage({
   }, [isAuthLoading, jobId, token]);
 
   async function saveChanges() {
-    if (!token || !job) return;
+    if (!token || !job || isSavingRef.current) return;
+
+    const nextDescription = description.trim();
+    if (nextDescription.length < 10) {
+      setStatusTone('error');
+      setStatusMessage('Description must be at least 10 characters.');
+      return;
+    }
+
+    // Saving a draft from the review page publishes it (draft -> active).
+    const isPublishing = job.status === 'draft';
+    const payload: Record<string, unknown> = { description: nextDescription };
+    if (isPublishing) payload.status = 'active';
+
+    isSavingRef.current = true;
+    setIsSaving(true);
 
     try {
-      const updatedJob = await api.updateJob(job._id, { description }, token);
+      const updatedJob = await api.updateJob(job._id, payload, token);
       setJob(updatedJob);
+      setDescription(updatedJob.description);
       setStatusTone('success');
-      setStatusMessage('Job description updated.');
+      setStatusMessage(
+        isPublishing
+          ? 'Job saved and published. You can now screen candidates.'
+          : 'Job description updated.'
+      );
       setIsEditing(false);
     } catch (err) {
       setStatusTone('error');
-      setStatusMessage(err instanceof ApiError ? err.message : 'Unable to update job.');
+      setStatusMessage(getErrorMessage(err, 'Unable to update job.'));
+    } finally {
+      isSavingRef.current = false;
+      setIsSaving(false);
     }
   }
 
@@ -190,14 +220,14 @@ export default function JobDraftPage({
                       <button type="button" className="draft-secondary-btn" onClick={() => setDescription(job.description)}>
                         Reset
                       </button>
-                      <button type="button" className="draft-primary-btn" onClick={saveChanges}>
+                      <button type="button" className="draft-primary-btn" onClick={saveChanges} disabled={isSaving}>
                         Save changes
                       </button>
                     </div>
                   </div>
                 ) : (
                   <div className="draft-description">
-                    {description.split('\n').map((paragraph, index) => (
+                    {job.description.split('\n').map((paragraph, index) => (
                       <p key={`${paragraph}-${index}`}>{paragraph}</p>
                     ))}
                   </div>

@@ -91,6 +91,48 @@ export function getSessionCandidateCount(session: Session) {
   return session.candidateIds.length;
 }
 
+/** Best final score of a completed session, or null when there is nothing meaningful to show yet. */
+export function getSessionTopScore(session: Session): number | null {
+  if (session.status !== 'completed' || session.rankedResults.length === 0) return null;
+  const scores = session.rankedResults
+    .map((result) => result.finalScore)
+    .filter((score): score is number => typeof score === 'number' && Number.isFinite(score));
+  return scores.length > 0 ? Math.max(...scores) : null;
+}
+
+export function formatSessionTopScore(session: Session) {
+  const score = getSessionTopScore(session);
+  return score === null ? '—' : `${Math.round(score)}%`;
+}
+
+const MAX_VISIBLE_IMPORT_FAILURES = 5;
+const TECHNICAL_ERROR_PATTERN =
+  /E11000|Cast to|ValidationError|ZodError|TypeError|ReferenceError|SyntaxError|ENOENT|EXDEV|EACCES|stack|\bat\s+\S+\s*\(|[{}[\]]|https?:\/\/|\/[\w.-]+\/[\w.-]+/i;
+
+/**
+ * Converts per-file/per-row import failures returned by the server into short, user-safe lines.
+ * Anything that looks like an internal error is replaced by a generic line.
+ */
+export function summarizeImportFailures(failed: string[] | undefined | null): string[] {
+  const items = Array.isArray(failed) ? failed.filter((item) => typeof item === 'string' && item.trim()) : [];
+  if (items.length === 0) return [];
+
+  const lines = items.slice(0, MAX_VISIBLE_IMPORT_FAILURES).map((item) => {
+    const text = item.trim();
+    if (text.length > 160 || TECHNICAL_ERROR_PATTERN.test(text)) {
+      return 'One item could not be processed. Check the file format and contents.';
+    }
+    return text;
+  });
+
+  const remaining = items.length - lines.length;
+  if (remaining > 0) {
+    lines.push(`…and ${remaining} more could not be imported.`);
+  }
+
+  return lines;
+}
+
 export function formatRelativeDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Unknown';

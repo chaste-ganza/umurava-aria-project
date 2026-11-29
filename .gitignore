@@ -5,3 +5,4 @@ client/.next/
 .env
 server/dist
 
+*.tsbuildinfo

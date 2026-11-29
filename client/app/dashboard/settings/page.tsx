@@ -6,7 +6,7 @@ import { DashboardTopBar } from '@/components/dashboard/DashboardTopBar';
 import { PageSkeletonGate } from '@/components/skeletons/PageSkeletonGate';
 import { SettingsPageSkeleton } from '@/components/skeletons/PageSkeletons';
 import { useAuth } from '@/lib/auth';
-import { api, ApiError } from '@/lib/api';
+import { api, getErrorMessage as getApiErrorMessage } from '@/lib/api';
 import type { AiSettings, ParsingFields, ParsingSettings, SettingsProfile } from '@/lib/types';
 import { BrainCircuit, FileText, ShieldAlert, UploadCloud, User } from 'lucide-react';
 import './settings.css';
@@ -47,17 +47,20 @@ const DEFAULT_PROFILE: SettingsProfile = {
   profilePhotoUrl: null,
 };
 
+/** Validation problems detected on this page; their messages are written for users. */
+class SettingsInputError extends Error {}
+
 function getErrorMessage(error: unknown) {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof Error) return error.message;
-  return 'Something went wrong. Please try again.';
+  if (error instanceof SettingsInputError) return error.message;
+  // Browser/network errors (e.g. "Failed to fetch") are never shown verbatim.
+  return getApiErrorMessage(error, 'Something went wrong. Please try again.');
 }
 
 function readFileAsDataUrl(file: File) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error('Failed to read selected image'));
+    reader.onerror = () => reject(new SettingsInputError('Failed to read the selected image.'));
     reader.readAsDataURL(file);
   });
 }
@@ -144,11 +147,11 @@ export default function SettingsPage() {
 
     try {
       if (!file.type.startsWith('image/')) {
-        throw new Error('Please choose an image file.');
+        throw new SettingsInputError('Please choose an image file.');
       }
 
       if (file.size > 2 * 1024 * 1024) {
-        throw new Error('Profile photo must be 2MB or smaller.');
+        throw new SettingsInputError('Profile photo must be 2MB or smaller.');
       }
 
       const photoDataUrl = await readFileAsDataUrl(file);
@@ -167,14 +170,24 @@ export default function SettingsPage() {
   }
 
   async function handleSaveProfile() {
-    if (!token) return;
+    if (!token || pageError) return;
 
     const hasPasswordInput = Object.values(passwordForm).some((value) => value.trim().length > 0);
+
+    // Validate the password fields first so a half-filled password form doesn't save the profile alone.
+    if (
+      hasPasswordInput &&
+      (!passwordForm.currentPassword || !passwordForm.newPassword || !passwordForm.confirmNewPassword)
+    ) {
+      setProfileStatus({ type: 'error', message: 'Fill in all password fields to change your password.' });
+      return;
+    }
+
     setIsSavingProfile(true);
     setProfileStatus(null);
+    const messages: string[] = [];
 
     try {
-      const messages: string[] = [];
 
       const profileResult = await api.updateProfile(
         {
@@ -190,10 +203,6 @@ export default function SettingsPage() {
       messages.push('Profile updated.');
 
       if (hasPasswordInput) {
-        if (!passwordForm.currentPassword || !passwordForm.newPassword || !passwordForm.confirmNewPassword) {
-          throw new Error('Fill in all password fields to change your password.');
-        }
-
         await api.changePassword(passwordForm, token);
         setPasswordForm({
           currentPassword: '',
@@ -205,14 +214,19 @@ export default function SettingsPage() {
 
       setProfileStatus({ type: 'success', message: messages.join(' ') });
     } catch (error) {
-      setProfileStatus({ type: 'error', message: getErrorMessage(error) });
+      // If the profile saved but the password change failed, say so instead of implying nothing saved.
+      const errorMessage = getErrorMessage(error);
+      setProfileStatus({
+        type: 'error',
+        message: messages.length > 0 ? `${messages.join(' ')} ${errorMessage}` : errorMessage,
+      });
     } finally {
       setIsSavingProfile(false);
     }
   }
 
   async function handleSaveAi() {
-    if (!token) return;
+    if (!token || pageError) return;
     setIsSavingAi(true);
     setAiStatus(null);
 
@@ -228,7 +242,7 @@ export default function SettingsPage() {
   }
 
   async function handleSaveParsing() {
-    if (!token) return;
+    if (!token || pageError) return;
     setIsSavingParsing(true);
     setParsingStatus(null);
 
@@ -453,7 +467,7 @@ export default function SettingsPage() {
                     type="button"
                     className="btn btn-primary"
                     onClick={handleSaveProfile}
-                    disabled={isSavingProfile}
+                    disabled={isSavingProfile || Boolean(pageError)}
                   >
                     {isSavingProfile ? 'Saving...' : 'Save Profile Changes'}
                   </button>
@@ -563,7 +577,7 @@ export default function SettingsPage() {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={!isWeightValid || isSavingAi}
+                    disabled={!isWeightValid || isSavingAi || Boolean(pageError)}
                     onClick={handleSaveAi}
                   >
                     {isSavingAi ? 'Saving...' : 'Save AI Preferences'}
@@ -637,7 +651,7 @@ export default function SettingsPage() {
                     type="button"
                     className="btn btn-primary"
                     onClick={handleSaveParsing}
-                    disabled={selectedParsingFields === 0 || isSavingParsing}
+                    disabled={selectedParsingFields === 0 || isSavingParsing || Boolean(pageError)}
                   >
                     {isSavingParsing ? 'Saving...' : 'Save Parsing Settings'}
                   </button>
