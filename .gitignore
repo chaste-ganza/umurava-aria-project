@@ -5,3 +5,9 @@ client/.next/
 .env
 server/dist
 
+
+# Uploaded candidate documents (runtime data)
+server/uploads/
+
+# Claude Code agent worktrees
+.claude/worktrees/
