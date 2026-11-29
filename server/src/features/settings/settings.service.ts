@@ -3,6 +3,7 @@ import { AppError } from '../../middleware/error';
 import { User } from '../auth/auth.model';
 import { AuthService } from '../auth/auth.service';
 import { Candidate } from '../candidates/candidates.model';
+import { deleteStoredDocument } from '../candidates/candidate-documents';
 import { Job } from '../jobs/jobs.model';
 import { Notification } from '../notifications/notification.model';
 import { Session } from '../sessions/sessions.model';
@@ -82,12 +83,32 @@ export class SettingsService {
   async clearData(userId: string) {
     await this.requireUser(userId);
 
+    // Collect stored CV files before the candidate records (which hold their paths) are removed.
+    const candidatesWithDocuments = await Candidate.find(
+      { uploadedBy: userId, 'sourceDocument.path': { $exists: true } },
+      { 'sourceDocument.path': 1 }
+    ).lean();
+    const documentPaths = Array.from(
+      new Set(
+        candidatesWithDocuments
+          .map((candidate) => candidate.sourceDocument?.path)
+          .filter((filePath): filePath is string => Boolean(filePath))
+      )
+    );
+
     const [jobsResult, sessionsResult, candidatesResult, notificationsResult] = await Promise.all([
       Job.deleteMany({ createdBy: userId }),
       Session.deleteMany({ createdBy: userId }),
       Candidate.deleteMany({ uploadedBy: userId }),
       Notification.deleteMany({ user: userId }),
     ]);
+
+    // Best-effort file cleanup: data is already gone, so a file error must not fail the request.
+    const fileResults = await Promise.allSettled(documentPaths.map((filePath) => deleteStoredDocument(filePath)));
+    const failedFileDeletes = fileResults.filter((result) => result.status === 'rejected').length;
+    if (failedFileDeletes > 0) {
+      console.error(`[settings] Failed to delete ${failedFileDeletes} stored candidate document(s) for user ${userId}`);
+    }
 
     return {
       deleted: {
@@ -124,7 +145,7 @@ export class SettingsService {
     const parts = trimmed.split(' ');
 
     if (parts.length < 2) {
-      return { firstName: trimmed, lastName: 'User' };
+      return { firstName: trimmed, lastName: '' };
     }
 
     return {

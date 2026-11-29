@@ -29,6 +29,7 @@ const RankedResultSchema = new Schema(
       required: true,
       default: 'pending',
     },
+    feedbackReason: { type: String, default: null },
   },
   { _id: false }
 );
@@ -81,5 +82,7 @@ const SessionSchema = new Schema<ISession>(
   },
   { timestamps: true }
 );
+
+SessionSchema.index({ createdBy: 1, createdAt: -1 });
 
 export const Session = mongoose.model<ISession>('Session', SessionSchema);

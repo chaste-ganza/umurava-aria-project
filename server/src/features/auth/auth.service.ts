@@ -7,6 +7,8 @@ import { IUser } from './auth.types';
 
 const DEFAULT_JWT_EXPIRES_IN = '7d';
 const DEFAULT_BCRYPT_SALT_ROUNDS = 10;
+// Valid bcrypt hash of a random string; used to equalise login timing for unknown users.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('aria-timing-equaliser-' + Math.random(), DEFAULT_BCRYPT_SALT_ROUNDS);
 
 export class AuthService {
   async register(data: RegisterDto) {
@@ -48,11 +50,15 @@ export class AuthService {
       $or: [{ username: identifier }, { email: identifier }],
     }).select('+passwordHash');
 
-    if (!user) throw new AppError('Invalid credentials', 401);
-    if (!user.isActive) throw new AppError('This account is inactive', 403);
+    // Always run a bcrypt comparison so response timing doesn't reveal whether the account exists.
+    const passwordMatches = await bcrypt.compare(
+      data.password,
+      user?.passwordHash ?? DUMMY_PASSWORD_HASH
+    );
 
-    const passwordMatches = await bcrypt.compare(data.password, user.passwordHash);
-    if (!passwordMatches) throw new AppError('Invalid credentials', 401);
+    if (!user || !passwordMatches) throw new AppError('Invalid credentials', 401);
+    // Only reveal the inactive state to someone who knows the password.
+    if (!user.isActive) throw new AppError('This account is inactive', 403);
 
     return this.buildAuthResponse(user);
   }
@@ -101,12 +107,14 @@ export class AuthService {
 
   private getJwtSecret(): Secret {
     const secret = process.env.JWT_SECRET;
-    if (!secret) throw new AppError('JWT_SECRET is not configured', 500);
+    if (!secret) throw new AppError('Authentication is not configured', 500);
     return secret;
   }
 
-  private getJwtExpiresIn(): string {
-    return process.env.JWT_EXPIRES_IN || DEFAULT_JWT_EXPIRES_IN;
+  private getJwtExpiresIn(): string | number {
+    const raw = process.env.JWT_EXPIRES_IN?.trim() || DEFAULT_JWT_EXPIRES_IN;
+    // jsonwebtoken treats unit-less *strings* as milliseconds; a plain number means seconds.
+    return /^\d+$/.test(raw) ? Number(raw) : raw;
   }
 
   private getSaltRounds(): number {

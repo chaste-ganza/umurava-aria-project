@@ -15,13 +15,12 @@ import {
 import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { PageSkeletonGate } from "@/components/skeletons/PageSkeletonGate";
 import { DashboardPageSkeleton } from "@/components/skeletons/PageSkeletons";
-import { ApiError, api } from "@/lib/api";
+import { api, getErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
   formatJobStatus,
   getCandidateName,
   getJobId,
-  getJobTitle,
 } from "@/lib/helpers";
 import type { Job, Session } from "@/lib/types";
 import { CheckCircle2, Circle } from "lucide-react";
@@ -94,8 +93,10 @@ function buildVolumeSeries(
 
     const buckets = new Map<string, number>();
 
+    // Sessions arrive newest-first; bucket them oldest-first so the chart reads left to right in time.
     sessions
       .filter((session) => new Date(session.createdAt) >= start)
+      .sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt))
       .forEach((session) => {
         const label = new Intl.DateTimeFormat(undefined, {
           month: "short",
@@ -124,24 +125,37 @@ function buildShortlistByRole(
   jobs: Job[],
   sessions: Session[],
 ): ShortlistRolePoint[] {
+  const usedAbbrevs = new Map<string, number>();
+
   return jobs
     .map((job) => {
-      const shortlisted = sessions
+      // Count each recommended candidate once per job, even if the job was screened several times.
+      const recommended = new Set<string>();
+      sessions
         .filter((session) => getJobId(session) === job._id)
-        .reduce(
-          (total, session) =>
-            total +
-            (session.batchSummary?.recommended_for_interview?.length ?? 0),
-          0,
+        .forEach((session) =>
+          (session.batchSummary?.recommended_for_interview ?? []).forEach(
+            (candidateId) => recommended.add(candidateId),
+          ),
         );
 
       return {
-        abbrev: job.title.slice(0, 2).toUpperCase(),
+        job,
+        shortlisted: recommended.size,
+      };
+    })
+    .filter((item) => item.shortlisted > 0)
+    .map(({ job, shortlisted }) => {
+      const base = job.title.slice(0, 2).toUpperCase();
+      const seen = usedAbbrevs.get(base) ?? 0;
+      usedAbbrevs.set(base, seen + 1);
+
+      return {
+        abbrev: seen === 0 ? base : `${base}${seen + 1}`,
         roleTitle: job.title,
         shortlisted,
       };
-    })
-    .filter((item) => item.shortlisted > 0);
+    });
 }
 
 export default function DashboardPage() {
@@ -173,9 +187,10 @@ export default function DashboardPage() {
       .catch((err) => {
         if (!isActive) return;
         setError(
-          err instanceof ApiError
-            ? err.message
-            : "We couldn't load your dashboard right now. Please check your connection and try refreshing the page.",
+          getErrorMessage(
+            err,
+            "We couldn't load your dashboard right now. Please check your connection and try refreshing the page.",
+          ),
         );
       })
       .finally(() => {

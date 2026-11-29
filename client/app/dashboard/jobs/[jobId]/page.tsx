@@ -8,7 +8,7 @@ import React, {
   useState,
 } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   Eye,
   FileSearch,
@@ -21,14 +21,16 @@ import {
 import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { PageSkeletonGate } from "@/components/skeletons/PageSkeletonGate";
 import { ApplicantsPageSkeleton } from "@/components/skeletons/PageSkeletons";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, getErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
   buildCandidateCvUrl,
   formatRelativeDate,
   formatSessionStatus,
+  formatSessionTopScore,
   getCandidateName,
   getJobId,
+  summarizeImportFailures,
 } from "@/lib/helpers";
 import type { Candidate, Job, Session, SessionStatus } from "@/lib/types";
 import "./applicants.css";
@@ -38,6 +40,7 @@ export default function JobApplicantsPage({
   params: Promise<{ jobId: string }>;
 }) {
   const routeParams = useParams<{ jobId: string }>();
+  const router = useRouter();
   const jobId = typeof routeParams?.jobId === "string" ? routeParams.jobId : "";
   const { token } = useAuth();
   const [isPageLoading, setIsPageLoading] = useState(true);
@@ -127,11 +130,7 @@ export default function JobApplicantsPage({
       })
       .catch((err) => {
         if (!isActive) return;
-        setError(
-          err instanceof ApiError
-            ? err.message
-            : "Unable to load job workspace.",
-        );
+        setError(getErrorMessage(err, "Unable to load job workspace."));
       })
       .finally(() => {
         if (!isActive) return;
@@ -143,18 +142,34 @@ export default function JobApplicantsPage({
     };
   }, [jobId, token]);
 
+  /** Reloads candidates and sessions. Returns false (instead of throwing) when the refresh failed. */
   async function refreshWorkspace() {
-    if (!token || !jobId) return;
-    setError(null);
+    if (!token || !jobId) return false;
 
-    const [candidatesResult, sessionsResult] = await Promise.all([
-      api.getCandidates(token),
-      api.getSessions(token),
-    ]);
-    setAllCandidates(candidatesResult);
-    setSessions(
-      sessionsResult.filter((session) => getJobId(session) === jobId),
-    );
+    try {
+      const [candidatesResult, sessionsResult] = await Promise.all([
+        api.getCandidates(token),
+        api.getSessions(token),
+      ]);
+      if (!isMountedRef.current) return true;
+      setAllCandidates(candidatesResult);
+      setSessions(
+        sessionsResult.filter((session) => getJobId(session) === jobId),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function refreshSessions(authToken: string) {
+    try {
+      const nextSessions = await api.getSessions(authToken);
+      if (!isMountedRef.current) return;
+      setSessions(nextSessions.filter((item) => getJobId(item) === jobId));
+    } catch {
+      // Keep the current list; the next successful load will refresh it.
+    }
   }
 
   const filteredApplicants = useMemo(() => {
@@ -228,15 +243,31 @@ export default function JobApplicantsPage({
 
   async function waitForScreeningCompletion(sessionId: string, authToken: string) {
     let attempts = 0;
+    let consecutiveFailures = 0;
 
     while (isMountedRef.current && attempts < 240) {
-      const nextSession = await api.getSession(sessionId, authToken);
+      let nextSession: Session | null = null;
+
+      try {
+        nextSession = await api.getSession(sessionId, authToken);
+        consecutiveFailures = 0;
+      } catch (err) {
+        // Stop on errors that won't fix themselves; ride out transient network/server errors.
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          return null;
+        }
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 8) return null;
+      }
+
       if (!isMountedRef.current) return null;
 
-      setScreeningStatus(nextSession.status);
+      if (nextSession) {
+        setScreeningStatus(nextSession.status);
 
-      if (nextSession.status === "completed" || nextSession.status === "failed") {
-        return nextSession;
+        if (nextSession.status === "completed" || nextSession.status === "failed") {
+          return nextSession;
+        }
       }
 
       await new Promise<void>((resolve) => {
@@ -250,7 +281,21 @@ export default function JobApplicantsPage({
   }
 
   async function handleScreenSelected() {
-    if (validSelectedCount === 0 || !token) return;
+    if (validSelectedCount === 0 || !token || isRunning) return;
+
+    // Business rule: only active jobs can be screened. Drafts become active once saved on the review page.
+    if (job && job.status !== "active") {
+      setBannerFailures([]);
+      if (job.status === "draft") {
+        setBannerMessage(
+          "This job is still a draft. Review and save it to publish it before screening candidates.",
+        );
+        router.push(`/dashboard/jobs/${jobId}/draft`);
+      } else {
+        setBannerMessage("This job is closed, so new screenings can't be started.");
+      }
+      return;
+    }
 
     if (validSelectedIds.length === 0) {
       setBannerFailures([]);
@@ -309,8 +354,8 @@ export default function JobApplicantsPage({
       setScreeningStatus("processing");
       setScreeningProgressLabel("Screening candidates");
       const completedSession = await waitForScreeningCompletion(session._id, token);
-      const nextSessions = await api.getSessions(token);
-      setSessions(nextSessions.filter((item) => getJobId(item) === jobId));
+      if (!isMountedRef.current) return;
+      await refreshSessions(token);
       clearScreeningProgressTimer();
 
       if (completedSession?.status === "completed") {
@@ -324,7 +369,7 @@ export default function JobApplicantsPage({
         setScreeningStatus("failed");
         setScreeningState("failed");
         setScreeningProgressLabel("Screening failed");
-        setBannerMessage(completedSession.error ?? "Screening failed.");
+        setBannerMessage(completedSession.error || "Screening failed. Please try again.");
       } else {
         setScreeningState("failed");
         setScreeningStatus(null);
@@ -340,9 +385,9 @@ export default function JobApplicantsPage({
       setScreeningTargetCount(0);
       setScreeningStatus(null);
       setScreeningState("idle");
-      setBannerMessage(
-        err instanceof ApiError ? err.message : "Unable to start screening.",
-      );
+      setBannerMessage(getErrorMessage(err, "Unable to start screening."));
+      // A session may have been created before the failure; keep the sessions drawer accurate.
+      void refreshSessions(token);
     } finally {
       clearScreeningProgressTimer();
       clearScreeningResetTimer();
@@ -360,7 +405,8 @@ export default function JobApplicantsPage({
     setBannerFailures([]);
     try {
       const result = await api.ingestCandidateCsv(file, token);
-      await refreshWorkspace();
+      const refreshed = await refreshWorkspace();
+      const failures = summarizeImportFailures(result.failed);
       if (result.succeeded.length > 0) {
         setSelectedIds((current) => {
           const merged = new Set([
@@ -371,15 +417,11 @@ export default function JobApplicantsPage({
         });
       }
       setBannerMessage(
-        `Imported ${result.succeeded.length} candidate${result.succeeded.length === 1 ? "" : "s"} for ${job?.title ?? "this role"}. Newly imported candidates were selected automatically.`,
+        `Imported ${result.succeeded.length} candidate${result.succeeded.length === 1 ? "" : "s"} for ${job?.title ?? "this role"}.${result.succeeded.length > 0 ? " Newly imported candidates were selected automatically." : ""}${result.failed.length > 0 ? ` ${result.failed.length} could not be imported.` : ""}${refreshed ? "" : " Refresh the page to see the latest list."}`,
       );
-      setBannerFailures(result.failed);
+      setBannerFailures(failures);
     } catch (err) {
-      setBannerMessage(
-        err instanceof ApiError
-          ? err.message
-          : "Unable to import CSV candidates for this job.",
-      );
+      setBannerMessage(getErrorMessage(err, "Unable to import CSV candidates for this job."));
       setBannerFailures([]);
     } finally {
       setIsUploading(false);
@@ -397,7 +439,8 @@ export default function JobApplicantsPage({
     setBannerFailures([]);
     try {
       const result = await api.ingestCandidatePdfs(files, token);
-      await refreshWorkspace();
+      const refreshed = await refreshWorkspace();
+      const failures = summarizeImportFailures(result.failed);
       if (result.succeeded.length > 0) {
         setSelectedIds((current) => {
           const merged = new Set([
@@ -408,15 +451,11 @@ export default function JobApplicantsPage({
         });
       }
       setBannerMessage(
-        `Imported ${result.succeeded.length} resume${result.succeeded.length === 1 ? "" : "s"} for ${job?.title ?? "this role"}. Newly imported candidates were selected automatically.`,
+        `Imported ${result.succeeded.length} resume${result.succeeded.length === 1 ? "" : "s"} for ${job?.title ?? "this role"}.${result.succeeded.length > 0 ? " Newly imported candidates were selected automatically." : ""}${result.failed.length > 0 ? ` ${result.failed.length} could not be imported.` : ""}${refreshed ? "" : " Refresh the page to see the latest list."}`,
       );
-      setBannerFailures(result.failed);
+      setBannerFailures(failures);
     } catch (err) {
-      setBannerMessage(
-        err instanceof ApiError
-          ? err.message
-          : "Unable to import resumes for this job.",
-      );
+      setBannerMessage(getErrorMessage(err, "Unable to import resumes for this job."));
       setBannerFailures([]);
     } finally {
       setIsUploading(false);
@@ -443,9 +482,7 @@ export default function JobApplicantsPage({
       setSelectedIds((current) => current.filter((id) => id !== candidate._id));
       setBannerMessage(`${getCandidateName(candidate)} was deleted from your workspace.`);
     } catch (err) {
-      setBannerMessage(
-        err instanceof ApiError ? err.message : "Unable to delete this applicant.",
-      );
+      setBannerMessage(getErrorMessage(err, "Unable to delete this applicant."));
     } finally {
       setDeletingCandidateId(null);
     }
@@ -679,7 +716,7 @@ export default function JobApplicantsPage({
               
               {hasApplicants && sessions.length === 0 ? (
                 <div style={{ backgroundColor: '#f9f5ff', color: '#6941c6', padding: '0.5rem 1rem', borderRadius: '16px', fontSize: '0.875rem', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  Step 2: Check the boxes below and click "Scan selected" above
+                  Step 2: Check the boxes below and click &quot;Scan selected&quot; above
                 </div>
               ) : null}
             </div>
@@ -862,7 +899,7 @@ export default function JobApplicantsPage({
                         Top score
                       </span>
                       <strong>
-                        {session.rankedResults[0]?.finalScore ?? 0}%
+                        {formatSessionTopScore(session)}
                       </strong>
                     </div>
                   </div>

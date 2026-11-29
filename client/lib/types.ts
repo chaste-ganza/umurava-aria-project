@@ -19,6 +19,8 @@ export type AuthResponse = {
 };
 
 export type JobStatus = "draft" | "active" | "closed";
+export type EmploymentType = "Full-time" | "Part time" | "Contract";
+export type EducationLevel = "High school" | "Diploma" | "Bachelors" | "Masters" | "PhD";
 
 export type Job = {
   _id: string;
@@ -33,6 +35,8 @@ export type Job = {
   location: string;
   remote: boolean;
   hardRequirements: string[];
+  employmentType?: EmploymentType;
+  educationMinimum?: EducationLevel;
   status: JobStatus;
   createdBy: string;
   createdAt: string;
@@ -170,6 +174,7 @@ export type RankedResult = {
   recruiterNote: string;
   hardDisqualificationReason: string | null;
   feedbackStatus: "pending" | "approved" | "overridden" | "disqualified";
+  feedbackReason?: string | null;
 };
 
 export type BatchSummary = {
