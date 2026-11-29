@@ -45,7 +45,7 @@ export class JobsController {
   remove = async (req: Request<IdParam>, res: Response, next: NextFunction) => {
     try {
       await this.service.remove(req.params.id, req.user!.id);
-      res.json({ success: true, message: 'Job deleted' });
+      res.json({ success: true, data: { message: 'Job deleted' } });
     } catch (err) {
       next(err);
     }

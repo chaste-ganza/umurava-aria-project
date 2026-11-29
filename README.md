@@ -239,17 +239,19 @@ npm start
 
 ### Docker Deployment (Recommended)
 
-Create a `Dockerfile` for containerized deployment:
+The backend ships a multi-stage `server/Dockerfile` (Node 22, production deps only, runs as the
+non-root `node` user, `CMD ["node", "dist/server.js"]` so SIGTERM triggers a graceful shutdown):
 
-```dockerfile
-# Backend Dockerfile
-FROM node:18-alpine
-WORKDIR /app
-COPY server/package*.json ./
-RUN npm ci --only=production
-COPY server/dist ./dist
-CMD ["node", "dist/server.js"]
+```bash
+cd server
+docker build -t aria-api .
+docker run -p 4000:4000 --env-file .env -v aria-uploads:/app/uploads aria-api
 ```
+
+Uploaded CVs are stored under `/app/uploads`. Mount a persistent volume there (on Render: attach a
+persistent disk at `/app/uploads`), otherwise uploaded documents are lost on every redeploy.
+
+The frontend reads `NEXT_PUBLIC_API_BASE_URL` at **build** time (e.g. `https://your-api.onrender.com/api`).
 
 ### Environment Variables for Production
 
@@ -262,6 +264,9 @@ JWT_SECRET=your_secure_jwt_secret
 GEMINI_API_KEY=your_api_key
 CORS_ORIGIN=https://yourdomain.com
 ```
+
+`MONGODB_URI`, `JWT_SECRET`, `GEMINI_API_KEY` and `CORS_ORIGIN` are required: the server refuses to
+start without them. `CORS_ORIGIN` accepts a comma-separated list of origins.
 
 ## 🐛 Troubleshooting
 
@@ -278,7 +283,7 @@ CORS_ORIGIN=https://yourdomain.com
 ### Build Errors
 - Clear node_modules: `rm -rf node_modules && npm install`
 - Delete build cache: `rm -rf .next` (client) or `rm -rf dist` (server)
-- Check Node.js version: `node --version` (should be v18+)
+- Check Node.js version: `node --version` (should be v20.19+ or v22+)
 
 ## 📄 Environment Variables Reference
 
@@ -289,7 +294,8 @@ CORS_ORIGIN=https://yourdomain.com
 | `MONGODB_URI` | Database connection | `mongodb://localhost:27017/ARIA` |
 | `JWT_SECRET` | JWT signing key | `your-secret-key` |
 | `GEMINI_API_KEY` | Google AI API key | `AIzaSy...` |
-| `CORS_ORIGIN` | Allowed frontend origin | `http://localhost:3000` |
+| `CORS_ORIGIN` | Allowed frontend origin(s), comma-separated | `http://localhost:3000` |
+| `JWT_EXPIRES_IN` | Token lifetime (`7d`, `12h`, or seconds) | `7d` |
 | `AI_REQUEST_TIMEOUT_MS` | AI request timeout | `45000` |
 | `AI_MAX_RETRIES` | Max AI request retries | `2` |
 

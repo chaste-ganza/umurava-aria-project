@@ -44,7 +44,8 @@ const UserPreferencesSchema = new Schema(
 const UserSchema = new Schema<IUser>(
   {
     firstName: { type: String, required: true, trim: true },
-    lastName: { type: String, required: true, trim: true },
+    // Optional so a single-word full name can be saved from settings; registration still requires it.
+    lastName: { type: String, default: '', trim: true },
     username: { type: String, required: true, unique: true, trim: true, lowercase: true },
     email: { type: String, required: true, unique: true, trim: true, lowercase: true },
     passwordHash: { type: String, required: true, select: false },
