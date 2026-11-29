@@ -18,6 +18,8 @@ const JobSchema = new Schema<IJob>(
     location: { type: String, required: true },
     remote: { type: Boolean, default: false },
     hardRequirements: { type: [String], default: [] },
+    employmentType: { type: String, enum: ['Full-time', 'Part time', 'Contract'] },
+    educationMinimum: { type: String, enum: ['High school', 'Diploma', 'Bachelors', 'Masters', 'PhD'] },
     status: {
       type: String,
       enum: ['draft', 'active', 'closed'],
@@ -27,5 +29,7 @@ const JobSchema = new Schema<IJob>(
   },
   { timestamps: true }
 );
+
+JobSchema.index({ createdBy: 1, createdAt: -1 });
 
 export const Job = mongoose.model<IJob>('Job', JobSchema);

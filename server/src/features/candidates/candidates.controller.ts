@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { CandidatesService } from './candidates.service';
-import fs from 'fs/promises';
+import { AppError } from '../../middleware/error';
+import { buildContentDisposition, storedDocumentExists } from './candidate-documents';
 
 type IdParam = { id: string }
 
@@ -46,7 +47,7 @@ export class CandidatesController {
   remove = async (req: Request<IdParam>, res: Response, next: NextFunction) => {
     try {
       await this.service.remove(req.params.id, req.user!.id);
-      res.json({ success: true, message: 'Candidate deleted' });
+      res.json({ success: true, data: { message: 'Candidate deleted' } });
     } catch (err) {
       next(err);
     }
@@ -54,12 +55,17 @@ export class CandidatesController {
 
   document = async (req: Request<IdParam>, res: Response, next: NextFunction) => {
     try {
-      const { candidate, document, filePath } = await this.service.getDocument(req.params.id, req.user!.id);
-      await fs.access(filePath);
-      res.setHeader('Content-Type', document.mimeType);
-      res.setHeader('Content-Disposition', `inline; filename="${document.originalName}"`);
+      const { document, filePath } = await this.service.getDocument(req.params.id, req.user!.id);
+      // The file can disappear (e.g. ephemeral disk after a redeploy): answer 404, not 500.
+      if (!(await storedDocumentExists(filePath))) {
+        throw new AppError('The original document for this candidate is no longer available', 404);
+      }
+      res.setHeader('Content-Type', document.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', buildContentDisposition(document.originalName));
       res.setHeader('Cache-Control', 'private, max-age=60');
-      res.sendFile(filePath);
+      res.sendFile(filePath, (err) => {
+        if (err && !res.headersSent) next(err);
+      });
     } catch (err) {
       next(err);
     }
@@ -67,12 +73,7 @@ export class CandidatesController {
 
   search = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const query = req.query.q as string;
-      if (!query) {
-        res.json({ success: true, data: [] });
-        return;
-      }
-      const candidates = await this.service.search(query, req.user!.id);
+      const candidates = await this.service.search(req.query.q, req.user!.id);
       res.json({ success: true, data: candidates });
     } catch (err) {
       next(err);
@@ -81,7 +82,7 @@ export class CandidatesController {
 
   ingestPDFs = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const files = req.files as Express.Multer.File[];
+      const files = req.files as Express.Multer.File[] | undefined;
       if (!files || files.length === 0) {
         res.status(400).json({ success: false, error: 'No files uploaded' });
         return;

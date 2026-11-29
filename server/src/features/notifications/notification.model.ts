@@ -24,5 +24,10 @@ const NotificationSchema = new Schema(
 // Indexes for faster queries
 NotificationSchema.index({ user: 1, createdAt: -1 });
 NotificationSchema.index({ user: 1, read: 1 });
+// At most one stale-job reminder per job.
+NotificationSchema.index(
+  { user: 1, jobId: 1, type: 1 },
+  { unique: true, partialFilterExpression: { type: 'stale_job' } }
+);
 
 export const Notification = mongoose.model<INotification>('Notification', NotificationSchema);

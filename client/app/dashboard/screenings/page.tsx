@@ -6,13 +6,14 @@ import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { PageSkeletonGate } from "@/components/skeletons/PageSkeletonGate";
 import { ScreeningsPageSkeleton } from "@/components/skeletons/PageSkeletons";
-import { ApiError, api } from "@/lib/api";
+import { api, getErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
   formatRelativeDate,
   formatSessionStatus,
   getJobId,
   getJobTitle,
+  getSessionTopScore,
 } from "@/lib/helpers";
 import type { Session } from "@/lib/types";
 import "./screenings.css";
@@ -50,9 +51,10 @@ export default function ScreeningsPage() {
       .catch((err) => {
         if (!isActive) return;
         setError(
-          err instanceof ApiError
-            ? err.message
-            : "We couldn't load your screening sessions right now. Please check your connection and try again.",
+          getErrorMessage(
+            err,
+            "We couldn't load your screening sessions right now. Please check your connection and try again.",
+          ),
         );
       })
       .finally(() => {
@@ -110,23 +112,21 @@ export default function ScreeningsPage() {
     const completed = sessions.filter(
       (session) => session.status === "completed",
     );
-    const avgTopScore = completed.length
+    const topScores = completed
+      .map((session) => getSessionTopScore(session))
+      .filter((score): score is number => score !== null);
+    const avgTopScore = topScores.length
       ? Math.round(
-          completed.reduce(
-            (total, session) =>
-              total + (session.rankedResults[0]?.finalScore ?? 0),
-            0,
-          ) / completed.length,
+          topScores.reduce((total, score) => total + score, 0) /
+            topScores.length,
         )
       : 0;
-    const overrides = completed.reduce(
-      (total, session) =>
-        total +
-        session.rankedResults.filter(
-          (result) => result.feedbackStatus === "overridden",
-        ).length,
-      0,
-    );
+    // Number of sessions that have at least one overridden result.
+    const overrides = completed.filter((session) =>
+      session.rankedResults.some(
+        (result) => result.feedbackStatus === "overridden",
+      ),
+    ).length;
 
     return [
       { label: "Total sessions run", value: String(sessions.length) },
@@ -263,7 +263,8 @@ export default function ScreeningsPage() {
             <div className="screenings-table-body">
               {!error
                 ? paginatedRows.map((session) => {
-                    const topScore = session.rankedResults[0]?.finalScore ?? 0;
+                    const topScoreValue = getSessionTopScore(session);
+                    const topScore = topScoreValue ?? 0;
                     const overrides = session.rankedResults.filter(
                       (result) => result.feedbackStatus === "overridden",
                     ).length;
@@ -295,9 +296,9 @@ export default function ScreeningsPage() {
                         </div>
                         <div className="screenings-row__score">
                           <span
-                            className={`screenings-score-pill screenings-score-pill--${topScore >= 80 ? "green" : topScore >= 50 ? "orange" : "blue"}`}
+                            className={`screenings-score-pill screenings-score-pill--${topScoreValue !== null && topScore >= 80 ? "green" : topScoreValue !== null && topScore >= 50 ? "orange" : "blue"}`}
                           >
-                            {topScore}%
+                            {topScoreValue === null ? "—" : `${Math.round(topScore)}%`}
                           </span>
                         </div>
                         <div

@@ -1,16 +1,18 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { CheckCircle2, Eye, PencilLine } from 'lucide-react';
 import { DashboardTopBar } from '@/components/dashboard/DashboardTopBar';
 import { PageSkeletonGate } from '@/components/skeletons/PageSkeletonGate';
 import { SessionResultsPageSkeleton } from '@/components/skeletons/PageSkeletons';
-import { ApiError, api } from '@/lib/api';
+import { api, getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { buildCandidateCvUrl, formatSessionStatus, getCandidateName, getJobTitle } from '@/lib/helpers';
-import type { RankedResult, Session, SessionCandidate } from '@/lib/types';
+import type { Session, SessionCandidate } from '@/lib/types';
 import './results.css';
+
+const SESSION_POLL_INTERVAL_MS = 3000;
 
 function scoreTone(scorePercent: number): 'green' | 'orange' | 'red' {
   if (scorePercent >= 80) return 'green';
@@ -34,26 +36,79 @@ export default function ScreeningSessionPage({
   const [comment, setComment] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showReasoning, setShowReasoning] = useState(true);
+  const isSubmittingRef = useRef(false);
+
+  function resetAssessment() {
+    setIsOverrideMode(false);
+    setManualScore('');
+    setComment('');
+  }
 
   useEffect(() => {
-    if (!token || !sessionId) return;
+    if (!token) return;
     let isActive = true;
-    setError(null);
 
-    api.getSession(sessionId, token)
-      .then((result) => {
-        if (!isActive) return;
-        setSession(result);
-        setSelectedCandidateId(result.rankedResults[0]?.candidateId ?? '');
-        setError(null);
+    api.getSettings(token)
+      .then((settings) => {
+        if (isActive) setShowReasoning(settings.ai?.showReasoning !== false);
       })
-      .catch((err) => {
-        if (!isActive) return;
-        setError(err instanceof ApiError ? err.message : 'Unable to load session results.');
+      .catch(() => {
+        if (isActive) setShowReasoning(true);
       });
 
     return () => {
       isActive = false;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (!token || !sessionId) return;
+    const authToken = token;
+    let isActive = true;
+    let pollTimer: number | undefined;
+    let hasLoaded = false;
+    setError(null);
+
+    function schedulePoll() {
+      pollTimer = window.setTimeout(loadSession, SESSION_POLL_INTERVAL_MS);
+    }
+
+    function loadSession() {
+      api.getSession(sessionId, authToken)
+        .then((result) => {
+          if (!isActive) return;
+          setSession(result);
+          setSelectedCandidateId((current) =>
+            current && result.rankedResults.some((item) => item.candidateId === current)
+              ? current
+              : result.rankedResults[0]?.candidateId ?? ''
+          );
+          setError(null);
+          hasLoaded = true;
+
+          // Keep the page live while the screening is still running.
+          if (result.status === 'pending' || result.status === 'processing') {
+            schedulePoll();
+          }
+        })
+        .catch((err) => {
+          if (!isActive) return;
+          if (!hasLoaded) {
+            setError(getErrorMessage(err, 'Unable to load session results.'));
+            return;
+          }
+          // Transient error while waiting for results: keep polling.
+          schedulePoll();
+        });
+    }
+
+    loadSession();
+
+    return () => {
+      isActive = false;
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
     };
   }, [sessionId, token]);
 
@@ -66,10 +121,31 @@ export default function ScreeningSessionPage({
   }, [session]);
 
   const activeResult = rankedResults.find((result) => result.candidateId === selectedCandidateId) ?? rankedResults[0];
-  const activeCandidate = candidates.find((candidate) => candidate._id === activeResult?.candidateId) ?? candidates[0];
+  // No fallback to another candidate: showing someone else's profile next to this result would be wrong.
+  const activeCandidate = candidates.find((candidate) => candidate._id === activeResult?.candidateId);
+  const isFeedbackLocked = Boolean(activeResult && activeResult.feedbackStatus !== 'pending');
 
   async function submitFeedback(action: 'approved' | 'overridden') {
-    if (!token || !activeResult) return;
+    if (!token || !activeResult || isSubmittingRef.current) return;
+
+    if (activeResult.feedbackStatus !== 'pending') {
+      setStatusMessage('Feedback has already been recorded for this candidate.');
+      return;
+    }
+
+    let adjustedScore: number | undefined;
+    if (action === 'overridden') {
+      const rawScore = manualScore.trim() === '' ? activeResult.finalScore : Number(manualScore);
+      if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100) {
+        setStatusMessage('Enter a score between 0 and 100.');
+        return;
+      }
+      adjustedScore = Math.round(rawScore);
+    }
+
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+    const candidateName = activeCandidate ? getCandidateName(activeCandidate) : 'candidate';
 
     try {
       setError(null);
@@ -78,28 +154,32 @@ export default function ScreeningSessionPage({
         {
           candidateId: activeResult.candidateId,
           action,
-          adjustedScore: action === 'overridden' ? Number(manualScore || activeResult.finalScore) : undefined,
-          reason: comment.trim() || undefined,
+          adjustedScore,
+          reason: action === 'overridden' ? comment.trim() || undefined : undefined,
         },
         token
       );
 
       setSession(updatedSession);
       setSelectedCandidateId(activeResult.candidateId);
+      resetAssessment();
       setStatusMessage(
         action === 'overridden'
-          ? `Manual review saved for ${activeCandidate ? getCandidateName(activeCandidate) : 'candidate'}.`
-          : `AI screening result confirmed for ${activeCandidate ? getCandidateName(activeCandidate) : 'candidate'}.`
+          ? `Manual review saved for ${candidateName}.`
+          : `AI screening result confirmed for ${candidateName}.`
       );
     } catch (err) {
       setError(null);
-      setStatusMessage(err instanceof ApiError ? err.message : 'Unable to save feedback.');
+      setStatusMessage(getErrorMessage(err, 'Unable to save feedback.'));
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
     }
   }
 
   if (!session) {
     return (
-      <PageSkeletonGate skeleton={<SessionResultsPageSkeleton />}>
+      <PageSkeletonGate skeleton={<SessionResultsPageSkeleton />} isLoading={!error}>
         <div className="page-container screening-session-page">
           {error ? <p>{error}</p> : null}
         </div>
@@ -192,6 +272,9 @@ export default function ScreeningSessionPage({
                     key={result.candidateId}
                     className={`session-results-candidate-row ${isActive ? 'is-active' : ''}`}
                     onClick={() => {
+                      if (result.candidateId !== selectedCandidateId) {
+                        resetAssessment();
+                      }
                       setSelectedCandidateId(result.candidateId);
                       setStatusMessage(null);
                     }}
@@ -244,7 +327,7 @@ export default function ScreeningSessionPage({
               <div className="session-results-analysis__header">
                 <h3 className="session-results-analysis__title">AI analysis</h3>
                 <a
-                  href={buildCandidateCvUrl(activeCandidate)}
+                  href={buildCandidateCvUrl(activeCandidate, token)}
                   target="_blank"
                   rel="noreferrer"
                   className="session-results-file-pill session-results-file-pill--ghost"
@@ -254,6 +337,7 @@ export default function ScreeningSessionPage({
                 </a>
               </div>
 
+              {showReasoning ? (
               <div className="session-results-analysis__box">
                 <div className="session-results-analysis__group">
                   <div className="session-results-analysis__label">Strengths</div>
@@ -273,6 +357,7 @@ export default function ScreeningSessionPage({
                   </ul>
                 </div>
               </div>
+              ) : null}
             </section>
 
             <div className="session-results-divider" />
@@ -290,6 +375,7 @@ export default function ScreeningSessionPage({
                   <button
                     type="button"
                     className="session-results-file-pill session-results-file-pill--ghost"
+                    disabled={isSubmitting || isFeedbackLocked}
                     onClick={() => {
                       setIsOverrideMode(true);
                       setStatusMessage(null);
@@ -303,6 +389,7 @@ export default function ScreeningSessionPage({
                   <button
                     type="button"
                     className="session-results-file-pill session-results-file-pill--confirm"
+                    disabled={isSubmitting || isFeedbackLocked}
                     onClick={() => submitFeedback(isOverrideMode ? 'overridden' : 'approved')}
                   >
                     <CheckCircle2 size={15} />

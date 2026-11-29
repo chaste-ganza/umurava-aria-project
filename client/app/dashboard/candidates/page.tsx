@@ -6,7 +6,7 @@ import { Eye, Search, Trash2, X } from "lucide-react";
 import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { PageSkeletonGate } from "@/components/skeletons/PageSkeletonGate";
 import { CandidatesPageSkeleton } from "@/components/skeletons/PageSkeletons";
-import { ApiError, api } from "@/lib/api";
+import { api, getErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
   buildCandidateCvUrl,
@@ -22,6 +22,8 @@ export default function CandidatesPage() {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Errors from actions (e.g. delete) must not hide the list that loaded fine.
+  const [actionError, setActionError] = useState<string | null>(null);
   const [isPageLoading, setIsPageLoading] = useState(true);
   const [deletingCandidateId, setDeletingCandidateId] = useState<string | null>(null);
 
@@ -46,9 +48,10 @@ export default function CandidatesPage() {
       .catch((err) => {
         if (!isActive) return;
         setError(
-          err instanceof ApiError
-            ? err.message
-            : "We couldn't load your candidates right now. Please check your connection and try again.",
+          getErrorMessage(
+            err,
+            "We couldn't load your candidates right now. Please check your connection and try again.",
+          ),
         );
       })
       .finally(() => {
@@ -112,7 +115,7 @@ export default function CandidatesPage() {
     if (!confirmed) return;
 
     setDeletingCandidateId(candidate._id);
-    setError(null);
+    setActionError(null);
 
     try {
       await api.deleteCandidate(candidate._id, token);
@@ -121,10 +124,8 @@ export default function CandidatesPage() {
         setSelected(null);
       }
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "We couldn't delete this candidate right now. Please try again.",
+      setActionError(
+        getErrorMessage(err, "We couldn't delete this candidate right now. Please try again."),
       );
     } finally {
       setDeletingCandidateId(null);
@@ -185,7 +186,7 @@ export default function CandidatesPage() {
             </div>
           </div>
 
-          {error ? <div className="candidates-empty">{error}</div> : null}
+          {error || actionError ? <div className="candidates-empty">{error ?? actionError}</div> : null}
 
           <div className="candidates-table-shell">
             <div className="candidates-table-container">

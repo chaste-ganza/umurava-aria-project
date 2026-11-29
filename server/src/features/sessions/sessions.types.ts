@@ -17,6 +17,7 @@ export interface RankedResult {
   recruiterNote: string;
   hardDisqualificationReason: string | null;
   feedbackStatus: "pending" | "approved" | "overridden" | "disqualified";
+  feedbackReason?: string | null;
 }
 
 export interface Citation {

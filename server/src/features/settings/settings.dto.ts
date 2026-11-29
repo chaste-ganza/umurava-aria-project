@@ -1,24 +1,38 @@
 import { z } from 'zod';
 
+// A 2MB image is ~2.8M characters once base64-encoded into a data URL.
+const MAX_PROFILE_PHOTO_LENGTH = 2_800_000;
+const PASSWORD_MAX_MESSAGE = 'Password must be at most 72 characters';
+
 const dataUrlOrUrl = z
   .string()
   .trim()
+  .max(MAX_PROFILE_PHOTO_LENGTH, 'Profile photo must be 2MB or smaller')
   .refine(
     (value) => value.startsWith('data:image/') || /^https?:\/\//.test(value),
     'Profile photo must be a valid image URL or data URL'
   );
 
 export const updateProfileDto = z.object({
-  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters'),
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(120),
   jobTitle: z.string().trim().min(2, 'Job title must be at least 2 characters').max(120),
   profilePhotoUrl: z.union([dataUrlOrUrl, z.null()]).optional(),
 });
 
 export const changePasswordDto = z
   .object({
-    currentPassword: z.string().min(8, 'Current password must be at least 8 characters'),
-    newPassword: z.string().min(8, 'New password must be at least 8 characters'),
-    confirmNewPassword: z.string().min(8, 'Confirm password must be at least 8 characters'),
+    currentPassword: z
+      .string()
+      .min(8, 'Current password must be at least 8 characters')
+      .max(72, PASSWORD_MAX_MESSAGE),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters')
+      .max(72, PASSWORD_MAX_MESSAGE),
+    confirmNewPassword: z
+      .string()
+      .min(8, 'Confirm password must be at least 8 characters')
+      .max(72, PASSWORD_MAX_MESSAGE),
   })
   .refine((value) => value.newPassword === value.confirmNewPassword, {
     message: 'New password and confirmation must match',

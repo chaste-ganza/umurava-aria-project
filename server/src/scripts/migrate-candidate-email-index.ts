@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
-import { Candidate } from '../features/candidates/candidates.model';
+import { ensureCandidateEmailIndex } from '../features/candidates/candidate-indexes';
 
 async function run() {
   const mongoUri = process.env.MONGODB_URI?.trim();
@@ -11,22 +11,24 @@ async function run() {
 
   await mongoose.connect(mongoUri);
 
-  const indexes = await Candidate.collection.indexes();
-  const legacyEmailIndex = indexes.find(
-    (index) => index.name === 'email_1' && index.unique === true
-  );
+  // The same repair also runs automatically when the API starts; this script lets you run it on demand.
+  const result = await ensureCandidateEmailIndex();
 
-  const legacyEmailIndexName = legacyEmailIndex?.name;
-
-  if (legacyEmailIndexName) {
-    await Candidate.collection.dropIndex(legacyEmailIndexName);
-    console.log(`Dropped legacy index: ${legacyEmailIndexName}`);
-  } else {
-    console.log('Legacy email index not found, skipping drop.');
+  if (result.status === 'blocked') {
+    console.error('Found candidates sharing the same email for the same recruiter:');
+    for (const duplicate of result.duplicates) {
+      console.error(`  uploadedBy=${duplicate.uploadedBy} email=${duplicate.email} (${duplicate.count} records)`);
+    }
+    throw new Error(
+      'Aborting migration: resolve the duplicate candidates above, then run it again. No indexes were changed.'
+    );
   }
 
-  await Candidate.syncIndexes();
-  console.log('Candidate indexes are now in sync.');
+  console.log(
+    result.status === 'migrated'
+      ? 'Dropped legacy index email_1 and created the per-workspace (uploadedBy, email) index.'
+      : 'Legacy email index not found; candidate indexes are already correct.'
+  );
 }
 
 run()

@@ -6,7 +6,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { DashboardTopBar } from "@/components/dashboard/DashboardTopBar";
 import { PageSkeletonGate } from "@/components/skeletons/PageSkeletonGate";
 import { JobsPageSkeleton } from "@/components/skeletons/PageSkeletons";
-import { ApiError, api } from "@/lib/api";
+import { api, getErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatExperienceLevel, formatJobStatus } from "@/lib/helpers";
 import type { Job } from "@/lib/types";
@@ -16,6 +16,8 @@ export default function JobsPage() {
   const { token, isLoading: isAuthLoading } = useAuth();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Errors from actions (e.g. delete) must not hide the list that loaded fine.
+  const [actionError, setActionError] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<"status" | "date">("date");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
   const [isPageLoading, setIsPageLoading] = useState(true);
@@ -30,16 +32,14 @@ export default function JobsPage() {
     if (!confirmed) return;
 
     setDeletingJobId(job._id);
-    setError(null);
+    setActionError(null);
 
     try {
       await api.deleteJob(job._id, token);
       setJobs((current) => current.filter((item) => item._id !== job._id));
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "We couldn't delete this job right now. Please try again.",
+      setActionError(
+        getErrorMessage(err, "We couldn't delete this job right now. Please try again."),
       );
     } finally {
       setDeletingJobId(null);
@@ -67,9 +67,10 @@ export default function JobsPage() {
       .catch((err) => {
         if (!isActive) return;
         setError(
-          err instanceof ApiError
-            ? err.message
-            : "We couldn't load your jobs right now. Please check your connection and try again.",
+          getErrorMessage(
+            err,
+            "We couldn't load your jobs right now. Please check your connection and try again.",
+          ),
         );
       })
       .finally(() => {
@@ -147,7 +148,7 @@ export default function JobsPage() {
             </div>
           </div>
 
-          {error ? <p>{error}</p> : null}
+          {error || actionError ? <p>{error ?? actionError}</p> : null}
 
           <div className="jobs-grid">
             {!error && !isPageLoading && sortedJobs.length === 0 ? (

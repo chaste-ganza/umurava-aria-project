@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PageSkeletonGate } from "@/components/skeletons/PageSkeletonGate";
 import { LoginPageSkeleton } from "@/components/skeletons/PageSkeletons";
-import { ApiError } from "@/lib/api";
+import { getErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import "./register.css";
 
@@ -43,9 +43,10 @@ export default function RegisterPage() {
       router.replace("/dashboard");
     } catch (err) {
       setError(
-        err instanceof ApiError
-          ? err.message
-          : "We couldn't create your account right now. Please check your details and try again.",
+        getErrorMessage(
+          err,
+          "We couldn't create your account right now. Please check your details and try again.",
+        ),
       );
     } finally {
       setIsSubmitting(false);
