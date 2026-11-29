@@ -147,7 +147,20 @@ const CandidateSchema = new Schema<ICandidate>(
     },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    toJSON: {
+      // Server file-system details of the stored CV are never sent to clients
+      // (also covers candidates populated into other documents, e.g. sessions).
+      transform: (_doc, ret: Record<string, any>) => {
+        if (ret.sourceDocument) {
+          delete ret.sourceDocument.path;
+          delete ret.sourceDocument.storedName;
+        }
+        return ret;
+      },
+    },
+  }
 );
 
 CandidateSchema.index({ firstName: 'text', lastName: 'text', headline: 'text' });
