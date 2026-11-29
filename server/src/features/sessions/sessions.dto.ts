@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+// Keep in sync with MAX_CANDIDATES_PER_SESSION in ai.service.ts (sized to the model output budget).
+const MAX_CANDIDATES_PER_SESSION = 50;
+
 export const createSessionDto = z.object({
   jobId: z.string().min(1, "Job ID is required"),
   name: z.string().min(3, "Session name must be at least 3 characters"),
@@ -11,6 +14,10 @@ export const createSessionDto = z.object({
         .min(1, "Candidate ID is required")
     )
     .min(1, "At least one candidate is required")
+    .max(
+      MAX_CANDIDATES_PER_SESSION,
+      `You can screen up to ${MAX_CANDIDATES_PER_SESSION} candidates at a time`,
+    )
     .refine(
       (candidateIds) => new Set(candidateIds).size === candidateIds.length,
       {
