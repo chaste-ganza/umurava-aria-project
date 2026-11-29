@@ -1,11 +1,11 @@
 'use client';
 
-import { FormEvent, KeyboardEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import { PageSkeletonGate } from '@/components/skeletons/PageSkeletonGate';
 import { CreateJobPageSkeleton } from '@/components/skeletons/PageSkeletons';
-import { ApiError, api } from '@/lib/api';
+import { api, getErrorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import './create-job.css';
 
@@ -58,6 +58,8 @@ export default function CreateJobPage() {
   const [statusTone, setStatusTone] = useState<'success' | 'error'>('success');
   const [hasLoadedDraft, setHasLoadedDraft] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Once the job is created, the browser draft must not be written back by the autosave effect.
+  const hasCreatedJobRef = useRef(false);
 
   useEffect(() => {
     const savedDraft = window.localStorage.getItem(draftStorageKey);
@@ -87,7 +89,7 @@ export default function CreateJobPage() {
   }, []);
 
   useEffect(() => {
-    if (!hasLoadedDraft) return;
+    if (!hasLoadedDraft || hasCreatedJobRef.current) return;
     window.localStorage.setItem(draftStorageKey, JSON.stringify(sanitizeFormForStorage(form)));
   }, [form, hasLoadedDraft]);
 
@@ -162,12 +164,21 @@ export default function CreateJobPage() {
   function validateForm(snapshot: FormState = form) {
     const nextErrors: Partial<Record<keyof FormState, string>> = {};
 
-    if (!snapshot.jobTitle.trim()) nextErrors.jobTitle = 'Job title is required.';
-    if (!snapshot.remote && !snapshot.location.trim()) {
+    const title = snapshot.jobTitle.trim();
+    const location = snapshot.location.trim();
+    const description = snapshot.description.trim();
+
+    // Mirrors the server's validation rules so problems are highlighted before submitting.
+    if (!title) nextErrors.jobTitle = 'Job title is required.';
+    else if (title.length < 3) nextErrors.jobTitle = 'Job title must be at least 3 characters.';
+    if (!snapshot.remote && !location) {
       nextErrors.location = 'Location is required for non-remote roles.';
+    } else if (!snapshot.remote && location.length < 2) {
+      nextErrors.location = 'Location must be at least 2 characters.';
     }
     if (snapshot.skills.length === 0) nextErrors.skills = 'Add at least one skill.';
-    if (!snapshot.description.trim()) nextErrors.description = 'Job description is required.';
+    if (!description) nextErrors.description = 'Job description is required.';
+    else if (description.length < 10) nextErrors.description = 'Job description must be at least 10 characters.';
 
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
@@ -181,10 +192,17 @@ export default function CreateJobPage() {
 
   async function handleCreateJob(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    addSkill();
+    if (isSubmitting) return;
 
-    const nextSkills = form.skillInput.trim()
-      ? [...form.skills, form.skillInput.trim().replace(/,$/, '')]
+    const pendingSkill = form.skillInput.trim().replace(/,$/, '').trim();
+    const isDuplicatePendingSkill =
+      !!pendingSkill && form.skills.some((skill) => skill.toLowerCase() === pendingSkill.toLowerCase());
+    if (pendingSkill && !isDuplicatePendingSkill) {
+      addSkill();
+    }
+
+    const nextSkills = pendingSkill && !isDuplicatePendingSkill
+      ? [...form.skills, pendingSkill]
       : form.skills;
 
     const nextForm = {
@@ -197,13 +215,7 @@ export default function CreateJobPage() {
       setForm(nextForm);
     }
 
-    if (
-      !nextForm.jobTitle.trim() ||
-      (!nextForm.remote && !nextForm.location.trim()) ||
-      nextSkills.length === 0 ||
-      !nextForm.description.trim()
-    ) {
-      validateForm(nextForm);
+    if (!validateForm(nextForm)) {
       setStatusMessage('Please fix the highlighted fields before creating the job.');
       setStatusTone('error');
       return;
@@ -232,13 +244,16 @@ export default function CreateJobPage() {
           experienceLevel,
           minYearsExperience: Number(nextForm.experienceYears),
           maxYearsExperience: undefined,
-          location: nextForm.location.trim() || 'Remote',
+          location: nextForm.location.trim().length >= 2 ? nextForm.location.trim() : 'Remote',
           remote: nextForm.remote,
           hardRequirements: filledDisqualifiers,
+          employmentType: nextForm.employmentType,
+          educationMinimum: nextForm.educationMinimum,
         },
         token
       );
 
+      hasCreatedJobRef.current = true;
       window.localStorage.removeItem(draftStorageKey);
       setForm(initialFormState);
       setErrors({});
@@ -246,7 +261,7 @@ export default function CreateJobPage() {
       setStatusTone('success');
       router.push(`/dashboard/jobs/${job._id}`);
     } catch (err) {
-      setStatusMessage(err instanceof ApiError ? err.message : 'Unable to create job.');
+      setStatusMessage(getErrorMessage(err, 'Unable to create job.'));
       setStatusTone('error');
     } finally {
       setIsSubmitting(false);

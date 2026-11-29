@@ -133,7 +133,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Any authenticated request rejected with 401 (expired/revoked token) signs the user out;
   // the dashboard layout then redirects to /login.
   const logoutRef = useRef(logout);
-  logoutRef.current = logout;
+  useEffect(() => {
+    logoutRef.current = logout;
+  });
   useEffect(() => {
     setUnauthorizedHandler(() => logoutRef.current());
     return () => setUnauthorizedHandler(null);

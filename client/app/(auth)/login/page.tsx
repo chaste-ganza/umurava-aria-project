@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PageSkeletonGate } from "@/components/skeletons/PageSkeletonGate";
 import { LoginPageSkeleton } from "@/components/skeletons/PageSkeletons";
-import { ApiError } from "@/lib/api";
+import { getErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import "./login.css";
 
@@ -34,9 +34,10 @@ export default function LoginPage() {
       router.replace("/dashboard");
     } catch (err) {
       setError(
-        err instanceof ApiError
-          ? err.message
-          : "We couldn't sign you in right now. Please check your email and password, then try again.",
+        getErrorMessage(
+          err,
+          "We couldn't sign you in right now. Please check your email and password, then try again.",
+        ),
       );
     } finally {
       setIsSubmitting(false);

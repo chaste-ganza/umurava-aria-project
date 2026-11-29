@@ -4,7 +4,7 @@ client/node_modules/
 client/.next/
 .env
 server/dist
-
+*.tsbuildinfo
 
 # Uploaded candidate documents (runtime data)
 server/uploads/
