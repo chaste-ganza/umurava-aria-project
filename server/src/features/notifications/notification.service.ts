@@ -1,6 +1,11 @@
 import { Notification } from './notification.model';
 import { Job } from '../jobs/jobs.model';
 import mongoose from 'mongoose';
+import { AppError } from '../../middleware/error';
+import { parseObjectId } from '../../utils/object-id';
+
+const STALE_JOB_DAYS = 7;
+const STALE_JOB_TYPE = 'stale_job';
 
 export class NotificationService {
   async createNotification(data: {
@@ -19,62 +24,81 @@ export class NotificationService {
   }
 
   async getUserNotifications(userId: string, limit = 10) {
-    // Before fetching, check for stale jobs
-    await this.checkStaleJobs(userId);
+    // Generating reminders is a side effect; it must never break reading notifications.
+    try {
+      await this.checkStaleJobs(userId);
+    } catch (err) {
+      console.error('[notifications] Stale job check failed:', err);
+    }
 
-    const notifications = await Notification.find({ user: new mongoose.Types.ObjectId(userId) })
-      .sort({ createdAt: -1 })
-      .limit(limit)
-      .exec();
-    
-    const unreadCount = await Notification.countDocuments({ user: new mongoose.Types.ObjectId(userId), read: false });
+    const user = new mongoose.Types.ObjectId(userId);
+    const [notifications, unreadCount] = await Promise.all([
+      Notification.find({ user }).sort({ createdAt: -1 }).limit(limit).exec(),
+      Notification.countDocuments({ user, read: false }),
+    ]);
 
     return { notifications, unreadCount };
   }
 
   async markAsRead(userId: string, notificationId?: string) {
-    if (notificationId) {
-      await Notification.findOneAndUpdate(
-        { _id: new mongoose.Types.ObjectId(notificationId), user: new mongoose.Types.ObjectId(userId) },
-        { read: true }
-      );
+    const user = new mongoose.Types.ObjectId(userId);
+
+    if (notificationId !== undefined) {
+      const id = parseObjectId(notificationId, 'Notification ID');
+      const updated = await Notification.findOneAndUpdate({ _id: id, user }, { read: true });
+      if (!updated) throw new AppError('Notification not found', 404);
     } else {
-      await Notification.updateMany(
-        { user: new mongoose.Types.ObjectId(userId), read: false },
-        { read: true }
-      );
+      await Notification.updateMany({ user, read: false }, { read: true });
     }
     return { success: true };
   }
 
-  // Check for jobs older than 7 days with 0 applicants and generate notifications
+  /**
+   * Active jobs that have been open for STALE_JOB_DAYS without a single screening session
+   * get one reminder each. Single aggregate + idempotent upserts (no N+1, no duplicates).
+   */
   private async checkStaleJobs(userId: string) {
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+    const user = new mongoose.Types.ObjectId(userId);
+    const cutoff = new Date(Date.now() - STALE_JOB_DAYS * 24 * 60 * 60 * 1000);
 
-    const staleJobs = await Job.find({
-      user: new mongoose.Types.ObjectId(userId),
-      createdAt: { $lt: sevenDaysAgo },
-      candidatesCount: 0,
-      status: 'open'
-    });
+    const staleJobs = await Job.aggregate<{ _id: mongoose.Types.ObjectId; title: string }>([
+      { $match: { createdBy: user, status: 'active', createdAt: { $lt: cutoff } } },
+      {
+        $lookup: {
+          from: 'sessions',
+          let: { jobId: '$_id' },
+          pipeline: [{ $match: { $expr: { $eq: ['$jobId', '$$jobId'] } } }, { $limit: 1 }, { $project: { _id: 1 } }],
+          as: 'sessions',
+        },
+      },
+      { $match: { sessions: { $size: 0 } } },
+      { $project: { _id: 1, title: 1 } },
+    ]);
 
-    for (const job of staleJobs) {
-      // Check if a notification already exists for this job to prevent spam
-      const existing = await Notification.findOne({
-        user: new mongoose.Types.ObjectId(userId),
-        jobId: job._id,
-        type: 'stale_job'
-      });
+    if (staleJobs.length === 0) return;
 
-      if (!existing) {
-        await this.createNotification({
-          user: userId,
-          type: 'stale_job',
-          message: `Your job "${job.title}" has been open for 7 days with no applicants.`,
-          jobId: job._id.toString()
-        });
-      }
+    try {
+      await Notification.bulkWrite(
+        staleJobs.map((job) => ({
+          updateOne: {
+            filter: { user, jobId: job._id, type: STALE_JOB_TYPE },
+            update: {
+              $setOnInsert: {
+                user,
+                jobId: job._id,
+                type: STALE_JOB_TYPE,
+                message: `Your job "${job.title}" has been active for ${STALE_JOB_DAYS} days with no screenings yet.`,
+                read: false,
+              },
+            },
+            upsert: true,
+          },
+        })),
+        { ordered: false }
+      );
+    } catch (err) {
+      // A concurrent request may have inserted the same reminder first (unique index); that's fine.
+      if ((err as { code?: number }).code !== 11000) throw err;
     }
   }
 }
