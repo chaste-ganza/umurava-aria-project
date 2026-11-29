@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import mongoose from 'mongoose';
-import { Candidate } from '../features/candidates/candidates.model';
+import { ensureCandidateEmailIndex } from '../features/candidates/candidate-indexes';
 
 async function run() {
   const mongoUri = process.env.MONGODB_URI?.trim();
@@ -11,45 +11,24 @@ async function run() {
 
   await mongoose.connect(mongoUri);
 
-  // The new unique index is per recruiter: (uploadedBy, email). If duplicates exist, creating it
-  // would fail AFTER the legacy index was dropped, leaving no uniqueness at all. Check first.
-  const duplicates = await Candidate.aggregate<{
-    _id: { uploadedBy: mongoose.Types.ObjectId; email: string };
-    count: number;
-  }>([
-    { $group: { _id: { uploadedBy: '$uploadedBy', email: '$email' }, count: { $sum: 1 } } },
-    { $match: { count: { $gt: 1 } } },
-    { $limit: 20 },
-  ]);
+  // The same repair also runs automatically when the API starts; this script lets you run it on demand.
+  const result = await ensureCandidateEmailIndex();
 
-  if (duplicates.length > 0) {
+  if (result.status === 'blocked') {
     console.error('Found candidates sharing the same email for the same recruiter:');
-    for (const duplicate of duplicates) {
-      console.error(
-        `  uploadedBy=${duplicate._id.uploadedBy} email=${duplicate._id.email} (${duplicate.count} records)`
-      );
+    for (const duplicate of result.duplicates) {
+      console.error(`  uploadedBy=${duplicate.uploadedBy} email=${duplicate.email} (${duplicate.count} records)`);
     }
     throw new Error(
       'Aborting migration: resolve the duplicate candidates above, then run it again. No indexes were changed.'
     );
   }
 
-  const indexes = await Candidate.collection.indexes();
-  const legacyEmailIndex = indexes.find(
-    (index) => index.name === 'email_1' && index.unique === true
+  console.log(
+    result.status === 'migrated'
+      ? 'Dropped legacy index email_1 and created the per-workspace (uploadedBy, email) index.'
+      : 'Legacy email index not found; candidate indexes are already correct.'
   );
-
-  const legacyEmailIndexName = legacyEmailIndex?.name;
-
-  if (legacyEmailIndexName) {
-    await Candidate.collection.dropIndex(legacyEmailIndexName);
-    console.log(`Dropped legacy index: ${legacyEmailIndexName}`);
-  } else {
-    console.log('Legacy email index not found, skipping drop.');
-  }
-
-  await Candidate.syncIndexes();
-  console.log('Candidate indexes are now in sync.');
 }
 
 run()

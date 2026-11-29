@@ -3,6 +3,7 @@ import type { Server } from 'http';
 import mongoose from 'mongoose';
 import app from './app';
 import { Session } from './features/sessions/sessions.model';
+import { ensureCandidateEmailIndex } from './features/candidates/candidate-indexes';
 
 const PORT = process.env.PORT ?? 4000;
 const DEFAULT_MONGO_MAX_POOL_SIZE = 20;
@@ -54,6 +55,29 @@ async function recoverInterruptedSessions() {
 
   if (result.modifiedCount > 0) {
     console.warn(`Marked ${result.modifiedCount} interrupted screening session(s) as failed`);
+  }
+}
+
+/**
+ * Older databases enforce candidate email uniqueness across ALL workspaces, which makes imports
+ * fail with "A candidate with this email already exists" when another recruiter already has that
+ * person. Repair it on startup so deployments don't depend on a manual migration.
+ * Never fatal: the API still starts if this cannot run.
+ */
+async function repairCandidateEmailIndex() {
+  try {
+    const result = await ensureCandidateEmailIndex();
+    if (result.status === 'migrated') {
+      console.log('Replaced the legacy global candidate email index with the per-workspace index');
+    } else if (result.status === 'blocked') {
+      console.error(
+        'Legacy candidate email index NOT replaced: some workspaces contain duplicate candidate emails. ' +
+          'Resolve them, then run `npm run migrate:candidate-email-index`.',
+        result.duplicates,
+      );
+    }
+  } catch (err) {
+    console.error('Could not check the candidate email index:', err);
   }
 }
 
@@ -109,6 +133,7 @@ async function bootstrap() {
   console.log('Connected to MongoDB');
 
   await recoverInterruptedSessions();
+  await repairCandidateEmailIndex();
 
   const server = app.listen(PORT, (err?: Error) => {
     if (err) {
